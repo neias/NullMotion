@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { streamVideo, extractAudio } from './media.js';
 import { curateReferences } from './public/reference-policy.mjs';
+import { attachRebuilds, fileExists, readRebuilds, rebuildFile } from './rebuilds.js';
 
 const root = fileURLToPath(new URL('./public/', import.meta.url));
 const catalog = JSON.parse(await readFile(new URL('./data/template-catalog.json', import.meta.url), 'utf8'));
@@ -96,9 +97,19 @@ async function handle(request, response) {
     try {
       const catalog = await firstExisting(new URL('./public/references/catalog.json', import.meta.url), new URL('references/catalog.json', showcase));
       const library = JSON.parse(await readFile(catalog, 'utf8'));
-      return json(response, 200, { references: curateReferences(library.references || [], referencePolicy) });
+      const references = curateReferences(library.references || [], referencePolicy);
+      const rebuilds = await readRebuilds(localMedia('rebuilds.json'));
+      return json(response, 200, { references: await attachRebuilds(references, rebuilds, id => fileExists(localMedia(rebuildFile(id)))) });
     }
     catch { return json(response, 200, { references: [] }); }
+  }
+  // Checked before the plain .mp4 route, whose id pattern cannot contain a dot anyway.
+  const rebuildMatch = pathname.match(/^\/media\/references\/([a-z0-9-]+)\.rebuild\.mp4$/);
+  if (rebuildMatch) {
+    if (Object.hasOwn(referencePolicy.excluded, rebuildMatch[1])) return json(response, 404, { error: 'Reference removed from this library.' });
+    const rebuild = localMedia(rebuildFile(rebuildMatch[1]));
+    if (!(await fileExists(rebuild))) return json(response, 404, { error: 'Rebuild unavailable.' });
+    return streamVideo(request, response, fileURLToPath(rebuild));
   }
   const audioMatch = pathname.match(/^\/media\/references\/([a-z0-9-]+)\.aac$/);
   if (audioMatch) {

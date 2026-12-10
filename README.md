@@ -129,6 +129,16 @@ See **[docs/drafts.md](docs/drafts.md)** for the `drafts.json` file shape, how b
 
 The importer creates non-destructive segments, extracts thumbnails, and hard-links the source videos when they are on the same drive as this repo (otherwise it copies them). Original files are only read. The server streams byte ranges, so seeking never reads a whole video into memory.
 
+### Show a MotionClone rebuild as the drafts
+
+When MotionClone has rebuilt a reference, attach the rebuild to it:
+
+```sh
+npm run rebuild -- --reference <reference id> --job /path/to/MotionClone/data/<job id>
+```
+
+The rebuild's `output.mp4` is linked (or copied) to `.local-media/<id>.rebuild.mp4` and listed in `.local-media/rebuilds.json`, both ignored by Git. The rebuild must be as long as the reference. The preview then shows a **MotionClone rebuild** switch under the drafts: the card on screen plays the rebuild in step with the film, in grey, and the other cards hold a still from their section. **Whole preview** and **Current section** exports draw the same layer.
+
 ## FAQ and troubleshooting
 
 **How do I move through the film frame by frame?**

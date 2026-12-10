@@ -1,6 +1,7 @@
 import { buildScrap, scrapNames } from './scraps.mjs';
 import { buildDraft } from './drafts.mjs';
 import { HAND_BUILT, planSections } from './sections.mjs';
+import { rebuildAction, stillTime } from './rebuild.mjs';
 
 // The full reference plays on top; below it, the super-simple HyperFrames drafts it grew
 // from — one per section. The draft for the section on screen follows the film exactly;
@@ -17,9 +18,34 @@ const preciseText = t => `${clockText(t)}.${Math.floor((t % 1) * 10)}`;
 const sectionAt = t => Math.max(0, sections.findLastIndex(section => t >= section.start));
 const shortName = reference => reference.name.split(' · ')[0].split('  ')[0];
 
+// ---------- Draft source ----------
+// A reference with an imported MotionClone rebuild (npm run rebuild) can show that rebuild,
+// in grey like the drafts, instead of the hand-built drafts. The choice is remembered.
+const DRAFTS_KEY = 'nullmotion-drafts';
+let rebuildWanted = (() => { try { return localStorage.getItem(DRAFTS_KEY) === 'rebuild'; } catch { return false; } })();
+const rebuildOn = () => rebuildWanted && !!current?.rebuild;
+function rebuildPlayer(src) {
+  const player = Object.assign(document.createElement('video'), { muted: true, playsInline: true, preload: 'auto', src });
+  player.className = 'rebuild-video'; player.setAttribute('aria-hidden', 'true'); player.disablePictureInPicture = true;
+  return player;
+}
+function syncToggle() {
+  const toggle = $('rebuild-toggle');
+  toggle.hidden = !current?.rebuild;
+  toggle.setAttribute('aria-pressed', rebuildOn());
+  toggle.title = current?.rebuild ? `Show the MotionClone rebuild${current.rebuild.ssim ? ` (SSIM ${current.rebuild.ssim.toFixed(2)})` : ''} instead of the hand-built drafts` : '';
+}
+$('rebuild-toggle').addEventListener('click', () => {
+  if (exporting || !current?.rebuild) return;
+  rebuildWanted = !rebuildWanted;
+  try { localStorage.setItem(DRAFTS_KEY, rebuildWanted ? 'rebuild' : 'drafts'); } catch {}
+  buildSections(); syncToggle();
+});
+
 // ---------- Sections ----------
 function buildSections() {
   sections.forEach(section => section.timeline?.kill());
+  const rebuild = rebuildOn() ? current.rebuild : null;
   sections = planSections(current, { duration, drafts, bounds, cuts, names: scrapNames });
   const row = $('scraps'); row.replaceChildren(); row.dataset.count = sections.length;
   sections.forEach(section => {
@@ -32,11 +58,19 @@ function buildSections() {
     const name = document.createElement('div'); name.className = 'seg-name'; name.textContent = section.name;
     card.append(canvas); segment.append(card, name); row.append(segment);
     section.canvas = canvas; section.card = card; section.segment = segment;
-    section.timeline = section.scrap !== undefined ? buildScrap(section.scrap, canvas, section.length) : buildDraft(canvas, section.beats, section.length, section.palette, section.starts);
+    if (rebuild) {
+      const player = rebuildPlayer(rebuild.src);
+      card.append(player); section.player = player;
+      section.timeline = { seek() {}, kill() { player.pause(); player.removeAttribute('src'); player.load(); } };
+    } else {
+      section.timeline = section.scrap !== undefined ? buildScrap(section.scrap, canvas, section.length) : buildDraft(canvas, section.beats, section.length, section.palette, section.starts);
+    }
     section.loop = section.length * .55;
   });
   $('time-total').textContent = clockText(duration);
-  $('bar-meta').textContent = `${shortName(current)} · from ${sections.length} HyperFrames drafts`;
+  $('bar-meta').textContent = rebuild
+    ? `${shortName(current)} · MotionClone rebuild in ${sections.length} sections${rebuild.ssim ? ` · SSIM ${rebuild.ssim.toFixed(2)}` : ''}`
+    : `${shortName(current)} · from ${sections.length} HyperFrames drafts`;
   layout();
 }
 
@@ -63,8 +97,17 @@ function render() {
   const time = video.currentTime || 0, active = sectionAt(time), layout = spans();
   sections.forEach((section, index) => {
     const isActive = index === active;
-    if (!video.paused && !reducedMotion) section.loop = (section.loop + delta) % section.length;
-    section.timeline.seek(isActive ? time - section.start : section.loop, false);
+    if (section.player) {
+      const player = section.player;
+      const { play, seekTo, rate } = rebuildAction({ active: isActive, playing: !video.paused, filmTime: time, playerTime: player.currentTime, seeking: player.seeking, still: stillTime(section) });
+      if (seekTo !== null) player.currentTime = seekTo;
+      if (player.playbackRate !== rate) player.playbackRate = rate;
+      if (play && player.paused) player.play().catch(() => {});
+      else if (!play && !player.paused) player.pause();
+    } else {
+      if (!video.paused && !reducedMotion) section.loop = (section.loop + delta) % section.length;
+      section.timeline.seek(isActive ? time - section.start : section.loop, false);
+    }
     section.segment.classList.toggle('active', isActive);
   });
   $('playhead').style.left = `${timeToX(time, layout)}px`;
@@ -107,7 +150,7 @@ function load(reference) {
   video.muted = !soundSaved(); soundBlocked = false; soundSync(); // restore the saved choice; first visit stays muted
   document.querySelectorAll('.video-card').forEach(card => card.classList.toggle('current', card.dataset.id === reference.id));
   history.replaceState(null, '', reference.id === HAND_BUILT.id ? '/' : `/?v=${encodeURIComponent(reference.id)}`);
-  buildSections();
+  buildSections(); syncToggle();
   if (!reducedMotion) playPreview();
 }
 
@@ -258,12 +301,43 @@ function rasterize(section) {
   const image = new Image(); image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
   return image.decode().then(() => image, () => null);
 }
-async function drawExportFrame(context, geometry, film, time) {
+// Seeks a (hidden) video and waits until that frame can be drawn.
+function seekVideo(player, time) {
+  time = Math.min(Math.max(0, time), Math.max(0, (player.duration || time) - 1e-3));
+  if (Math.abs(player.currentTime - time) < 1e-4 && !player.seeking && player.readyState >= 2) return Promise.resolve();
+  return new Promise(resolve => { player.addEventListener('seeked', resolve, { once: true }); player.currentTime = time; });
+}
+// The rebuild layer for an export: a hidden copy seeked to each frame's time for the current
+// section, and one still per section for the others (the same stills the page shows).
+async function prepareRebuild(src) {
+  const player = rebuildPlayer(src);
+  player.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  document.body.append(player);
+  const stills = [];
+  const close = () => { stills.forEach(still => still.close()); player.removeAttribute('src'); player.load(); player.remove(); };
+  try {
+    await new Promise((resolve, reject) => { player.onloadeddata = resolve; player.onerror = () => reject(new Error('The rebuild video could not be loaded.')); });
+    for (const section of sections) { await seekVideo(player, stillTime(section)); stills.push(await createImageBitmap(player)); }
+  } catch (error) { close(); throw error; }
+  return { player, stills, close };
+}
+// Draws a frame-filling image the way object-fit: cover does.
+function drawCover(context, image, width, height, x, y, w, h) {
+  const scaleToCover = Math.max(w / width, h / height), sourceW = w / scaleToCover, sourceH = h / scaleToCover;
+  context.drawImage(image, (width - sourceW) / 2, (height - sourceH) / 2, sourceW, sourceH, x, y, w, h);
+}
+async function drawExportFrame(context, geometry, film, time, rebuild = null) {
   const { scale } = geometry, active = sectionAt(time);
   const rounded = (x, y, w, h, r) => { context.beginPath(); context.roundRect(x, y, w, h, r); };
-  // Same rule as the page: the current section follows the film, the rest loop their part.
-  sections.forEach((section, index) => section.timeline.seek(index === active ? time - section.start : (section.length * .55 + time) % section.length, false));
-  const drafts = await Promise.all(sections.map(rasterize));
+  let drafts;
+  if (rebuild) {
+    await seekVideo(rebuild.player, time);
+    drafts = sections.map((_, index) => index === active ? rebuild.player : rebuild.stills[index]);
+  } else {
+    // Same rule as the page: the current section follows the film, the rest loop their part.
+    sections.forEach((section, index) => section.timeline.seek(index === active ? time - section.start : (section.length * .55 + time) % section.length, false));
+    drafts = await Promise.all(sections.map(rasterize));
+  }
   context.fillStyle = '#0b0b0c'; context.fillRect(0, 0, geometry.width, geometry.height);
   const f = geometry.film;
   // Centered crop, like the page's object-fit: cover, so a vertical reference is not stretched.
@@ -276,7 +350,13 @@ async function drawExportFrame(context, geometry, film, time) {
     const { x, y, w, h } = geometry.cards[index], isActive = index === active;
     context.save(); rounded(x, y, w, h, 8 * scale); context.clip();
     context.fillStyle = '#ffffff'; context.fillRect(x, y, w, h);
-    if (drafts[index]) context.drawImage(drafts[index], x, y, w, h);
+    const draft = drafts[index];
+    if (draft && rebuild) {
+      // Grey like the page's .rebuild-video, so the layer reads as a draft under the film.
+      context.filter = 'grayscale(1) contrast(1.08)';
+      drawCover(context, draft, draft.videoWidth || draft.width, draft.videoHeight || draft.height, x, y, w, h);
+      context.filter = 'none';
+    } else if (draft) context.drawImage(draft, x, y, w, h);
     context.restore();
     const line = (isActive ? 2 : 1) * scale;
     context.strokeStyle = isActive ? '#ff5a1f' : '#222225'; context.lineWidth = line;
@@ -347,14 +427,20 @@ async function exportPreview(start = 0, end = Infinity, suffix = 'null-preview')
     }
   }
   video.pause();
+  sections.forEach(section => section.player?.pause()); // render() is idle while exporting
   const canvas = Object.assign(document.createElement('canvas'), { width: geometry.width, height: geometry.height });
   const context = canvas.getContext('2d');
   const film = Object.assign(document.createElement('video'), { muted: true, playsInline: true, preload: 'auto', src: reference.src });
   film.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
   document.body.append(film);
-  let encoder;
+  let encoder, rebuild = null;
   try {
-    const [audio] = await Promise.all([referenceAudio(reference), new Promise((resolve, reject) => { film.onloadeddata = resolve; film.onerror = reject; })]);
+    const [audio, layer] = await Promise.all([
+      referenceAudio(reference),
+      rebuildOn() ? prepareRebuild(reference.rebuild.src) : null,
+      new Promise((resolve, reject) => { film.onloadeddata = resolve; film.onerror = reject; })
+    ]);
+    rebuild = layer;
     if (start > 0) await new Promise(resolve => { film.onseeked = resolve; film.currentTime = start; });
     const muxer = new Mp4Muxer.Muxer({
       target: writable ? new Mp4Muxer.FileSystemWritableFileStreamTarget(writable) : new Mp4Muxer.ArrayBufferTarget(),
@@ -368,7 +454,7 @@ async function exportPreview(start = 0, end = Infinity, suffix = 'null-preview')
 
     // Capture every decoded frame. If encoding falls behind, pause the hidden film until it
     // catches up, so no frame is ever skipped.
-    const queue = []; let ended = false, lastKey = -Infinity, lastTime = -1, working = false, wake = null;
+    const queue = []; let ended = false, lastKey = -Infinity, lastTime = -1, working = false, wake = null, previousOffset = null;
     const capture = (now, meta) => {
       if (meta.mediaTime >= end - 1e-3) { ended = true; film.pause(); wake?.(); return; }
       if (meta.mediaTime > lastTime) { lastTime = meta.mediaTime; queue.push({ time: meta.mediaTime, frame: new VideoFrame(film, { timestamp: Math.round(meta.mediaTime * 1e6) }) }); }
@@ -390,9 +476,14 @@ async function exportPreview(start = 0, end = Infinity, suffix = 'null-preview')
       }
       working = true;
       const { time, frame } = queue.shift();
-      await drawExportFrame(context, geometry, frame, time); frame.close();
+      await drawExportFrame(context, geometry, frame, time, rebuild); frame.close();
       const offset = time - start;
-      const output = new VideoFrame(canvas, { timestamp: Math.round(offset * 1e6) });
+      // An explicit duration: without one, current Chrome hands the encoder's chunks a null
+      // duration and mp4-muxer rejects every frame. The gap to the previous frame is the
+      // frame's own length; the first frame assumes the encoder's 30 fps.
+      const frameDuration = Math.max(1, Math.round((previousOffset === null ? 1 / 30 : offset - previousOffset) * 1e6));
+      previousOffset = offset;
+      const output = new VideoFrame(canvas, { timestamp: Math.round(offset * 1e6), duration: frameDuration });
       const keyFrame = offset - lastKey >= 2; if (keyFrame) lastKey = offset;
       encoder.encode(output, { keyFrame }); output.close();
       while (encoder.encodeQueueSize > 4) await new Promise(resolve => setTimeout(resolve, 5));
@@ -429,6 +520,7 @@ async function exportPreview(start = 0, end = Infinity, suffix = 'null-preview')
     setTimeout(() => { $('download-label').textContent = 'Download'; }, 3000);
   } finally {
     if (encoder && encoder.state !== 'closed') encoder.close();
+    rebuild?.close();
     film.pause(); film.removeAttribute('src'); film.load(); film.remove();
     exporting = null; $('download').disabled = false;
     if (wasPlaying) playPreview();
