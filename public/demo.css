@@ -58,6 +58,12 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .times { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 10px; font: 500 11px Inter, system-ui, sans-serif; color: var(--muted); font-variant-numeric: tabular-nums; }
 .times strong { color: var(--text); font-weight: 500; }
 .times #hint { flex: 1; text-align: center; color: var(--faint); font-weight: 400; }
+/* Optional second draft layer: an imported MotionClone rebuild, grey like the drafts. */
+.rebuild-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: grayscale(1) contrast(1.08); }
+.rebuild-toggle { align-self: center; padding: 3px 9px; border-radius: 99px; font-size: 11px; color: var(--muted); box-shadow: 0 0 0 1px var(--line); white-space: nowrap; transition: color .2s, box-shadow .2s; }
+.rebuild-toggle:hover { color: var(--text); box-shadow: 0 0 0 1px #3a3a3f; }
+.rebuild-toggle[aria-pressed="true"] { color: var(--text); box-shadow: 0 0 0 1px var(--accent); }
+.rebuild-toggle[hidden] { display: none; }
 
 /* Download */
 .download { position: relative; }
