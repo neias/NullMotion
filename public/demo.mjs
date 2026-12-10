@@ -368,7 +368,7 @@ async function exportPreview(start = 0, end = Infinity, suffix = 'null-preview')
 
     // Capture every decoded frame. If encoding falls behind, pause the hidden film until it
     // catches up, so no frame is ever skipped.
-    const queue = []; let ended = false, lastKey = -Infinity, lastTime = -1, working = false, wake = null;
+    const queue = []; let ended = false, lastKey = -Infinity, lastTime = -1, working = false, wake = null, previousOffset = null;
     const capture = (now, meta) => {
       if (meta.mediaTime >= end - 1e-3) { ended = true; film.pause(); wake?.(); return; }
       if (meta.mediaTime > lastTime) { lastTime = meta.mediaTime; queue.push({ time: meta.mediaTime, frame: new VideoFrame(film, { timestamp: Math.round(meta.mediaTime * 1e6) }) }); }
@@ -392,7 +392,12 @@ async function exportPreview(start = 0, end = Infinity, suffix = 'null-preview')
       const { time, frame } = queue.shift();
       await drawExportFrame(context, geometry, frame, time); frame.close();
       const offset = time - start;
-      const output = new VideoFrame(canvas, { timestamp: Math.round(offset * 1e6) });
+      // An explicit duration: without one, current Chrome hands the encoder's chunks a null
+      // duration and mp4-muxer rejects every frame. The gap to the previous frame is the
+      // frame's own length; the first frame assumes the encoder's 30 fps.
+      const frameDuration = Math.max(1, Math.round((previousOffset === null ? 1 / 30 : offset - previousOffset) * 1e6));
+      previousOffset = offset;
+      const output = new VideoFrame(canvas, { timestamp: Math.round(offset * 1e6), duration: frameDuration });
       const keyFrame = offset - lastKey >= 2; if (keyFrame) lastKey = offset;
       encoder.encode(output, { keyFrame }); output.close();
       while (encoder.encodeQueueSize > 4) await new Promise(resolve => setTimeout(resolve, 5));

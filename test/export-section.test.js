@@ -11,6 +11,10 @@ test('exportPreview takes a start and end and exposes a current-section menu ite
   assert.match(sourceText, /\$\('download-section'\)\.addEventListener/, 'the Current section item should export its section');
 });
 
+test('every exported frame carries a duration, which mp4-muxer requires', () => {
+  assert.match(sourceText, /new VideoFrame\(canvas, \{ timestamp: [^}]*duration: frameDuration \}\)/, 'encoded frames need an explicit duration');
+});
+
 // Run the real encodeAudio from demo.mjs against stub encoder classes, so the trim and
 // timestamps are checked by behavior rather than by matching source text.
 function encodeAudioFromSource() {
